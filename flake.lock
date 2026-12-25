@@ -1,0 +1,47 @@
+{
+  "nodes": {
+    "libdaisy": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797289993,
+        "narHash": "sha256-RKtDXXM1ykRz1O4CjbEnu2YVNTFlmgG41iI4/jL9/uw=",
+        "ref": "refs/heads/master",
+        "rev": "d74d16d43e4b3079725552ea9bbabc0114292ce7",
+        "revCount": 1344,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/daisyaudio/libDaisy.git"
+      },
+      "original": {
+        "rev": "d74d16d43e4b3079725552ea9bbabc0114292ce7",
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/daisyaudio/libDaisy.git"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1798117420,
+        "narHash": "sha256-3JbMOm22c9+edqJPdHHyrNy2zn7h1H2W5NJuYBT8C/M=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c6886d43ba48ee635b6fdd0959ce725b4d72efd2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "libdaisy": "libdaisy",
+        "nixpkgs": "nixpkgs"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

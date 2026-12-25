@@ -1,0 +1,12 @@
+{
+  "plugin_id": "perennis.gain",
+  "name": "Clean Gain",
+  "author": "Perennis",
+  "version": "0.1.0",
+  "category": "utility",
+  "audio_io_caps": ["mono", "stereo"],
+  "flags": [],
+  "param_count": 4,
+  "required_fast_ram": 512,
+  "required_sdram": 0
+}

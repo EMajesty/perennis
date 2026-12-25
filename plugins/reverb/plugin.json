@@ -1,0 +1,12 @@
+{
+  "plugin_id": "perennis.reverb",
+  "name": "SDRAM FDN Reverb",
+  "author": "Perennis",
+  "version": "0.1.0",
+  "category": "reverb",
+  "audio_io_caps": ["mono", "stereo", "mono_to_stereo"],
+  "flags": ["tail_on_bypass", "has_freeze"],
+  "param_count": 6,
+  "required_fast_ram": 2048,
+  "required_sdram": 524288
+}

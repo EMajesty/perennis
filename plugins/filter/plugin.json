@@ -1,0 +1,12 @@
+{
+  "plugin_id": "perennis.filter",
+  "name": "Resonant SVF",
+  "author": "Perennis",
+  "version": "0.1.0",
+  "category": "filter",
+  "audio_io_caps": ["mono", "stereo"],
+  "flags": [],
+  "param_count": 5,
+  "required_fast_ram": 1024,
+  "required_sdram": 0
+}

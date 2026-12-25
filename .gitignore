@@ -1,0 +1,11 @@
+build*/
+result
+result-*
+.direnv/
+*.o
+*.obj
+*.d
+*.swp
+__pycache__/
+*.pyc
+.DS_Store

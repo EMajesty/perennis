@@ -1,0 +1,12 @@
+{
+  "plugin_id": "perennis.delay",
+  "name": "SDRAM Stereo Delay",
+  "author": "Perennis",
+  "version": "0.1.0",
+  "category": "delay",
+  "audio_io_caps": ["mono", "stereo", "mono_to_stereo"],
+  "flags": ["has_background", "tail_on_bypass"],
+  "param_count": 6,
+  "required_fast_ram": 1024,
+  "required_sdram": 1600000
+}
