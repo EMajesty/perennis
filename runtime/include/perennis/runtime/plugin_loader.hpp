@@ -30,33 +30,38 @@ enum class LoadError : uint8_t {
     CreateFailed,
     ActivateFailed,
     OverlayNotConfigured,
+    QuiesceTimeout,
+    NotFound,
 };
 
+const char* LoadErrorToString(LoadError err);
+
 struct LoadedPlugin {
-    bool                            loaded     = false;
+    bool                            loaded          = false;
     PerennisPrxHeader               prx_header{};
-    const PerennisPluginDescriptor* descriptor = nullptr;
-    void*                           instance   = nullptr;
-    uint32_t                        fini_start = 0u;
-    uint32_t                        fini_end   = 0u;
-    bool                            is_native  = false;
+    const PerennisPluginDescriptor* descriptor      = nullptr;
+    void*                           instance        = nullptr;
+    uint32_t                        fini_start      = 0u;
+    uint32_t                        fini_end        = 0u;
+    uint32_t                        overlay_used    = 0u;
+    uint32_t                        load_time_us    = 0u;
+    bool                            is_native       = false;
+};
+
+struct LoaderMemoryTelemetry {
+    uint32_t overlay_used_bytes     = 0u;
+    uint32_t overlay_capacity_bytes = 0u;
+    size_t   fast_ram_used_bytes    = 0u;
+    size_t   fast_ram_peak_bytes    = 0u;
+    size_t   fast_ram_capacity_bytes = 0u;
+    size_t   sdram_used_bytes       = 0u;
+    size_t   sdram_peak_bytes       = 0u;
+    size_t   sdram_capacity_bytes   = 0u;
+    uint32_t last_load_time_us      = 0u;
 };
 
 /**
- * Native fixed-address plugin loader + lifecycle manager.
- *
- * On Daisy Seed / Seed3:
- *   1. Validates PRX header & bounds.
- *   2. Streams binary payload into fixed overlay (0x24040000) while computing CRC32.
- *   3. Verifies payload CRC32 & embedded PerennisImageHeader.
- *   4. Zeroes .bss and static .sdram_bss.
- *   5. Flushes D-Cache & invalidates I-Cache (via PlatformHooks::sync_instruction_cache).
- *   6. Executes .init_array constructors.
- *   7. Invokes entry_address() to obtain PerennisPluginDescriptor and validates ABI/vtable.
- *   8. Resets Fast RAM & SDRAM arenas and calls create() + activate().
- *
- * Also supports LoadDirectDescriptor() for desktop unit/DSP testing using the
- * exact same arenas, host API, validation, and lifecycle transitions.
+ * Native fixed-address plugin loader + hardened lifecycle manager.
  */
 class PluginLoader {
   public:
@@ -90,15 +95,15 @@ class PluginLoader {
                                    uint32_t num_channels,
                                    ValidationError* out_validation_err = nullptr);
 
-    /** Safely deactivate, destroy, run .fini_array, and reclaim arenas */
+    /** Safely deactivate, destroy, run .fini_array, wipe overlay header, and reclaim arenas */
     void Unload();
 
-    const LoadedPlugin& Current() const { return current_; }
-    bool                IsLoaded() const { return current_.loaded; }
-
-    const LinearArena& FastRamArena() const { return fast_arena_; }
-    const LinearArena& SdramArena() const { return sdram_arena_; }
+    const LoadedPlugin&    Current() const { return current_; }
+    bool                   IsLoaded() const { return current_.loaded; }
+    const LinearArena&     FastRamArena() const { return fast_arena_; }
+    const LinearArena&     SdramArena() const { return sdram_arena_; }
     const PerennisHostApi& HostApi() const { return host_api_; }
+    LoaderMemoryTelemetry  MemoryTelemetry() const;
 
   private:
     static void*    HostAllocFast(void* ctx, size_t bytes, size_t alignment);
@@ -109,14 +114,17 @@ class PluginLoader {
     static uint32_t HostGetTimeUs(void* ctx);
     static uint32_t HostRandomU32(void* ctx);
 
+    bool ValidateInitFiniEntries(uint32_t start, uint32_t end, uint32_t load_start, uint32_t load_end) const;
     void RunInitArray(uint32_t start, uint32_t end);
     void RunFiniArray(uint32_t start, uint32_t end);
+    void ScrubOverlayHeader();
 
     Config          cfg_{};
     LinearArena     fast_arena_{};
     LinearArena     sdram_arena_{};
     PerennisHostApi host_api_{};
     LoadedPlugin    current_{};
+    uint32_t        last_load_time_us_ = 0u;
 };
 
 } // namespace perennis::runtime

@@ -15,9 +15,24 @@ using InitFiniFn = void (*)(void);
 
 } // namespace
 
+const char* LoadErrorToString(LoadError err) {
+    switch (err) {
+        case LoadError::Ok:                   return "ok";
+        case LoadError::StorageError:         return "storage I/O error";
+        case LoadError::ValidationFailed:     return "validation failed";
+        case LoadError::CreateFailed:         return "plugin create() failed";
+        case LoadError::ActivateFailed:       return "plugin activate() failed";
+        case LoadError::OverlayNotConfigured: return "overlay or staging buffer not configured";
+        case LoadError::QuiesceTimeout:       return "audio quiesce timeout";
+        case LoadError::NotFound:             return "plugin not found";
+    }
+    return "unknown load error";
+}
+
 void PluginLoader::Init(const Config& cfg) {
     Unload();
-    cfg_ = cfg;
+    cfg_               = cfg;
+    last_load_time_us_ = 0u;
     fast_arena_.Init(cfg_.fast_ram_base, cfg_.fast_ram_size);
     sdram_arena_.Init(cfg_.sdram_base, cfg_.sdram_size);
 
@@ -76,6 +91,28 @@ uint32_t PluginLoader::HostRandomU32(void* ctx) {
     return 0x12345678u;
 }
 
+bool PluginLoader::ValidateInitFiniEntries(uint32_t start, uint32_t end, uint32_t load_start, uint32_t load_end) const {
+    if (end <= start) {
+        return true;
+    }
+    const auto* table = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(start));
+    const size_t n    = (end - start) / sizeof(uint32_t);
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t addr = table[i];
+        if (addr == 0u || addr == 0xFFFFFFFFu) {
+            continue;
+        }
+        if (cfg_.limits.require_thumb && ((addr & 1u) == 0u)) {
+            return false;
+        }
+        const uint32_t aligned = addr & ~1u;
+        if (aligned < load_start + sizeof(PerennisImageHeader) || aligned >= load_end) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void PluginLoader::RunInitArray(uint32_t start, uint32_t end) {
     if (end <= start) {
         return;
@@ -105,6 +142,18 @@ void PluginLoader::RunFiniArray(uint32_t start, uint32_t end) {
     }
 }
 
+void PluginLoader::ScrubOverlayHeader() {
+    if (cfg_.overlay_base && cfg_.overlay_size >= sizeof(PerennisImageHeader)) {
+        std::memset(cfg_.overlay_base, 0, sizeof(PerennisImageHeader));
+        if (cfg_.platform.sync_instruction_cache) {
+            cfg_.platform.sync_instruction_cache(
+                cfg_.platform.user_ctx,
+                reinterpret_cast<uintptr_t>(cfg_.overlay_base),
+                sizeof(PerennisImageHeader));
+        }
+    }
+}
+
 void PluginLoader::Unload() {
     if (current_.loaded) {
         if (current_.descriptor && current_.instance) {
@@ -118,13 +167,27 @@ void PluginLoader::Unload() {
         if (current_.is_native && current_.fini_end > current_.fini_start) {
             RunFiniArray(current_.fini_start, current_.fini_end);
         }
-        if (current_.is_native && cfg_.overlay_base && cfg_.overlay_size >= sizeof(PerennisImageHeader)) {
-            std::memset(cfg_.overlay_base, 0, sizeof(PerennisImageHeader));
+        if (current_.is_native) {
+            ScrubOverlayHeader();
         }
     }
     current_ = LoadedPlugin{};
     fast_arena_.Reset(0u);
     sdram_arena_.Reset(0u);
+}
+
+LoaderMemoryTelemetry PluginLoader::MemoryTelemetry() const {
+    LoaderMemoryTelemetry t{};
+    t.overlay_used_bytes      = current_.loaded ? current_.overlay_used : 0u;
+    t.overlay_capacity_bytes  = cfg_.overlay_size;
+    t.fast_ram_used_bytes     = fast_arena_.Used();
+    t.fast_ram_peak_bytes     = fast_arena_.HighWaterMark();
+    t.fast_ram_capacity_bytes = fast_arena_.Capacity();
+    t.sdram_used_bytes        = sdram_arena_.Used();
+    t.sdram_peak_bytes        = sdram_arena_.HighWaterMark();
+    t.sdram_capacity_bytes    = sdram_arena_.Capacity();
+    t.last_load_time_us       = last_load_time_us_;
+    return t;
 }
 
 LoadError PluginLoader::LoadFromStorage(IStorage& storage,
@@ -136,20 +199,26 @@ LoadError PluginLoader::LoadFromStorage(IStorage& storage,
     if (out_validation_err) {
         *out_validation_err = ValidationError::Ok;
     }
+    if (!path || path[0] == '\0') {
+        return LoadError::NotFound;
+    }
     if (!cfg_.overlay_base || cfg_.overlay_size < sizeof(PerennisImageHeader) ||
         !cfg_.io_staging_buf || cfg_.io_staging_len < sizeof(PerennisPrxHeader)) {
         return LoadError::OverlayNotConfigured;
     }
 
-    // Ensure previous plugin is fully torn down before modifying the fixed overlay
+    const uint32_t t_start = cfg_.platform.get_time_us
+                                 ? cfg_.platform.get_time_us(cfg_.platform.user_ctx)
+                                 : 0u;
+
     Unload();
 
     uint32_t file_size = 0u;
-    if (storage.OpenFileRead(path, file_size) != StorageStatus::Ok) {
-        return LoadError::StorageError;
+    const StorageStatus open_st = storage.OpenFileRead(path, file_size);
+    if (open_st != StorageStatus::Ok) {
+        return open_st == StorageStatus::NotFound ? LoadError::NotFound : LoadError::StorageError;
     }
 
-    // Read 256-byte PRX header via 32B-aligned AXI SRAM staging buffer
     size_t hdr_read = 0u;
     if (storage.ReadFile(cfg_.io_staging_buf, sizeof(PerennisPrxHeader), hdr_read) != StorageStatus::Ok ||
         hdr_read != sizeof(PerennisPrxHeader)) {
@@ -182,7 +251,7 @@ LoadError PluginLoader::LoadFromStorage(IStorage& storage,
         size_t       got   = 0u;
         if (storage.ReadFile(cfg_.io_staging_buf, chunk, got) != StorageStatus::Ok || got == 0u) {
             storage.CloseFile();
-            std::memset(cfg_.overlay_base, 0, sizeof(PerennisImageHeader));
+            ScrubOverlayHeader();
             return LoadError::StorageError;
         }
         std::memcpy(cfg_.overlay_base + written, cfg_.io_staging_buf, got);
@@ -194,7 +263,7 @@ LoadError PluginLoader::LoadFromStorage(IStorage& storage,
 
     const uint32_t final_crc = perennis_crc32_final(crc);
     if (final_crc != hdr.payload_crc32) {
-        std::memset(cfg_.overlay_base, 0, sizeof(PerennisImageHeader));
+        ScrubOverlayHeader();
         if (out_validation_err) {
             *out_validation_err = ValidationError::PayloadCrcMismatch;
         }
@@ -206,7 +275,7 @@ LoadError PluginLoader::LoadFromStorage(IStorage& storage,
     std::memcpy(&img_hdr, cfg_.overlay_base, sizeof(img_hdr));
     verr = ValidateEmbeddedImageHeader(hdr, img_hdr);
     if (verr != ValidationError::Ok) {
-        std::memset(cfg_.overlay_base, 0, sizeof(PerennisImageHeader));
+        ScrubOverlayHeader();
         if (out_validation_err) {
             *out_validation_err = verr;
         }
@@ -227,6 +296,17 @@ LoadError PluginLoader::LoadFromStorage(IStorage& storage,
         sdram_prefix = AlignUp32(sdram_off + hdr.sdram_bss_size);
     }
 
+    // Validate .init_array and .fini_array pointers before flushing cache or executing
+    const uint32_t load_end = hdr.load_address + hdr.payload_size;
+    if (!ValidateInitFiniEntries(hdr.init_array_start, hdr.init_array_end, hdr.load_address, load_end) ||
+        !ValidateInitFiniEntries(hdr.fini_array_start, hdr.fini_array_end, hdr.load_address, load_end)) {
+        ScrubOverlayHeader();
+        if (out_validation_err) {
+            *out_validation_err = ValidationError::InvalidInitFiniArray;
+        }
+        return LoadError::ValidationFailed;
+    }
+
     // Critical Cortex-M7 cache coherency: clean D-Cache over loaded image + BSS,
     // then invalidate I-Cache + DSB/ISB before executing any plugin instructions!
     const size_t total_overlay_touched = AlignUp32(hdr.payload_size + hdr.bss_size);
@@ -237,23 +317,20 @@ LoadError PluginLoader::LoadFromStorage(IStorage& storage,
             total_overlay_touched);
     }
 
-    // Execute static C++ constructors in .init_array (if any)
     RunInitArray(hdr.init_array_start, hdr.init_array_end);
 
-    // Invoke native plugin entry point
     auto entry_fn = reinterpret_cast<PerennisEntryFn>(static_cast<uintptr_t>(hdr.entry_address));
     const PerennisPluginDescriptor* desc = entry_fn();
-    verr                                 = ValidatePluginDescriptor(desc);
+    verr                                 = ValidatePluginDescriptor(desc, &cfg_.limits);
     if (verr != ValidationError::Ok) {
         RunFiniArray(hdr.fini_array_start, hdr.fini_array_end);
-        std::memset(cfg_.overlay_base, 0, sizeof(PerennisImageHeader));
+        ScrubOverlayHeader();
         if (out_validation_err) {
             *out_validation_err = verr;
         }
         return LoadError::ValidationFailed;
     }
 
-    // Reset arenas and instantiate plugin
     fast_arena_.Reset(0u);
     sdram_arena_.Reset(sdram_prefix);
 
@@ -268,7 +345,7 @@ LoadError PluginLoader::LoadFromStorage(IStorage& storage,
         RunFiniArray(hdr.fini_array_start, hdr.fini_array_end);
         fast_arena_.Reset(0u);
         sdram_arena_.Reset(0u);
-        std::memset(cfg_.overlay_base, 0, sizeof(PerennisImageHeader));
+        ScrubOverlayHeader();
         return LoadError::CreateFailed;
     }
 
@@ -277,22 +354,28 @@ LoadError PluginLoader::LoadFromStorage(IStorage& storage,
         RunFiniArray(hdr.fini_array_start, hdr.fini_array_end);
         fast_arena_.Reset(0u);
         sdram_arena_.Reset(0u);
-        std::memset(cfg_.overlay_base, 0, sizeof(PerennisImageHeader));
+        ScrubOverlayHeader();
         return LoadError::ActivateFailed;
     }
 
-    // Apply default parameter values cleanly
     for (uint32_t i = 0; i < desc->param_count; ++i) {
         desc->vtable.set_parameter(instance, desc->params[i].id, desc->params[i].default_value);
     }
 
-    current_.loaded     = true;
-    current_.prx_header = hdr;
-    current_.descriptor = desc;
-    current_.instance   = instance;
-    current_.fini_start = hdr.fini_array_start;
-    current_.fini_end   = hdr.fini_array_end;
-    current_.is_native  = true;
+    const uint32_t elapsed = cfg_.platform.get_time_us
+                                 ? (cfg_.platform.get_time_us(cfg_.platform.user_ctx) - t_start)
+                                 : 0u;
+    last_load_time_us_ = elapsed;
+
+    current_.loaded       = true;
+    current_.prx_header   = hdr;
+    current_.descriptor   = desc;
+    current_.instance     = instance;
+    current_.fini_start   = hdr.fini_array_start;
+    current_.fini_end     = hdr.fini_array_end;
+    current_.overlay_used = hdr.payload_size + hdr.bss_size;
+    current_.load_time_us = elapsed;
+    current_.is_native    = true;
     return LoadError::Ok;
 }
 
@@ -304,12 +387,27 @@ LoadError PluginLoader::LoadDirectDescriptor(const PerennisPluginDescriptor* des
     if (out_validation_err) {
         *out_validation_err = ValidationError::Ok;
     }
+    const uint32_t t_start = cfg_.platform.get_time_us
+                                 ? cfg_.platform.get_time_us(cfg_.platform.user_ctx)
+                                 : 0u;
     Unload();
 
-    ValidationError verr = ValidatePluginDescriptor(desc);
+    ValidationError verr = ValidatePluginDescriptor(desc, nullptr);
     if (verr != ValidationError::Ok) {
         if (out_validation_err) {
             *out_validation_err = verr;
+        }
+        return LoadError::ValidationFailed;
+    }
+    if (desc->min_fast_ram_bytes > fast_arena_.Capacity()) {
+        if (out_validation_err) {
+            *out_validation_err = ValidationError::ExceedsFastRamArena;
+        }
+        return LoadError::ValidationFailed;
+    }
+    if (desc->min_sdram_bytes > sdram_arena_.Capacity()) {
+        if (out_validation_err) {
+            *out_validation_err = ValidationError::ExceedsSdramArena;
         }
         return LoadError::ValidationFailed;
     }
@@ -341,10 +439,17 @@ LoadError PluginLoader::LoadDirectDescriptor(const PerennisPluginDescriptor* des
         desc->vtable.set_parameter(instance, desc->params[i].id, desc->params[i].default_value);
     }
 
-    current_.loaded     = true;
-    current_.descriptor = desc;
-    current_.instance   = instance;
-    current_.is_native  = false;
+    const uint32_t elapsed = cfg_.platform.get_time_us
+                                 ? (cfg_.platform.get_time_us(cfg_.platform.user_ctx) - t_start)
+                                 : 0u;
+    last_load_time_us_ = elapsed;
+
+    current_.loaded       = true;
+    current_.descriptor   = desc;
+    current_.instance     = instance;
+    current_.overlay_used = 0u;
+    current_.load_time_us = elapsed;
+    current_.is_native    = false;
     return LoadError::Ok;
 }
 

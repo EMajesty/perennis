@@ -116,8 +116,16 @@ def verify_host_firmware(fw_elf: Path):
 
 
 def verify_plugins(plugins_dir: Path, elf_dir: Path, pkg_tool: Path):
-    expected = ["gain", "filter", "delay", "reverb"]
-    for name in expected:
+    expected = {
+        "gain": "perennis.gain",
+        "filter": "perennis.filter",
+        "delay": "perennis.delay",
+        "reverb": "perennis.reverb",
+        "tesseract": "completedfx.tesseract",
+        "mobius_phaser": "completedfx.mobius_phaser",
+        "sierpinski": "completedfx.sierpinski",
+    }
+    for name, expected_id in expected.items():
         prx = plugins_dir / f"{name}.prx"
         elf = elf_dir / f"{name}.elf"
         assert prx.exists(), f"Missing {prx}"
@@ -138,18 +146,22 @@ def verify_plugins(plugins_dir: Path, elf_dir: Path, pkg_tool: Path):
         )
         info = json.loads(proc.stdout)
         assert info["valid"] is True
-        assert info["plugin_id"] == f"perennis.{name}"
+        assert info["plugin_id"] == expected_id, f"{name}: got {info['plugin_id']} != {expected_id}"
         assert info["load_address"] == PLUGIN_SLOT_START
         assert (info["entry_address"] & 1) == 1
         assert info["payload_size"] + info["bss_size"] < (PLUGIN_SLOT_END - PLUGIN_SLOT_START)
+        assert info["required_fast_ram"] <= (PLUGIN_FAST_RAM_END - PLUGIN_FAST_RAM_START)
+        assert info["required_sdram"] <= (PLUGIN_SDRAM_END - PLUGIN_SDRAM_START)
 
         # Verify actual ELF sections and EABI attributes match fixed overlay & host ABI
         verify_arm_eabi_attrs(elf)
         secs = parse_readelf_sections(elf)
         assert secs[".perennis_header"]["addr"] == PLUGIN_SLOT_START
         assert secs[".text"]["addr"] >= PLUGIN_SLOT_START + 64
-        if name in ("delay", "reverb"):
+        if name in ("delay", "reverb", "tesseract", "sierpinski"):
             assert info["required_sdram"] > 256 * 1024, f"{name} should request SDRAM"
+        if name == "tesseract":
+            assert info["required_fast_ram"] >= 192 * 1024, "tesseract should request >= 192 KB Fast RAM"
 
     # Test index command on clean plugins directory
     subprocess.run(
@@ -171,7 +183,7 @@ def verify_plugins(plugins_dir: Path, elf_dir: Path, pkg_tool: Path):
         assert res.returncode != 0, "Validator failed to reject corrupted PRX payload!"
         assert "Payload CRC32 mismatch" in res.stdout or "Payload CRC32 mismatch" in res.stderr
 
-    print("All 4 ARM Cortex-M7 plugins (.elf + .prx) verified OK!")
+    print(f"All {len(expected)} ARM Cortex-M7 plugins (.elf + .prx) verified OK!")
 
 
 def main() -> int:

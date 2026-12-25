@@ -9,19 +9,18 @@ extern "C" {
 #endif
 
 /*
- * Perennis Plugin ABI v1.0 (Pure C11 / C++14+ compatible)
+ * Perennis Plugin ABI v1.1 (Pure C11 / C++14+ compatible)
  *
- * Design principles:
- *   1. Host owns all hardware, peripherals, interrupts, DMA, audio codecs, and controls.
- *   2. Plugins are pure DSP + declarative parameter metadata; zero dependency on libDaisy
- *      or any specific pedal layout.
- *   3. Every cross-boundary struct carries abi_version and struct_size for safe evolution.
- *   4. All real-time audio methods (process, set_parameter, reset) must be deterministic,
- *      allocation-free, lock-free, and non-blocking.
+ * Backward-compatible minor extension over v1.0:
+ *   - Adds optional PerennisPluginVTable::on_action for effect-specific footswitch,
+ *     momentary/latching, combo, and tap-tempo events (guarded by struct_size).
+ *   - Adds parameter page encoding in PerennisParamDesc::flags (bits 8..11) and
+ *     PERENNIS_PARAM_FLAG_MOMENTARY without changing sizeof(PerennisParamDesc).
+ *   - v1.0 plugins remain 100% binary-compatible on a v1.1 host.
  */
 
 #define PERENNIS_ABI_MAJOR 1u
-#define PERENNIS_ABI_MINOR 0u
+#define PERENNIS_ABI_MINOR 1u
 #define PERENNIS_MAKE_ABI_VERSION(major, minor) ((((uint32_t)(major)) << 16u) | ((uint32_t)(minor) & 0xFFFFu))
 #define PERENNIS_ABI_VERSION PERENNIS_MAKE_ABI_VERSION(PERENNIS_ABI_MAJOR, PERENNIS_ABI_MINOR)
 #define PERENNIS_ABI_GET_MAJOR(v) (((uint32_t)(v)) >> 16u)
@@ -36,6 +35,7 @@ extern "C" {
 #define PERENNIS_MAX_AUDIO_CHANNELS    2u
 #define PERENNIS_MAX_BLOCK_SIZE        256u
 #define PERENNIS_MAX_STATUS_LEDS       4u
+#define PERENNIS_MAX_PARAM_PAGES       8u
 
 /* Status codes */
 typedef enum PerennisStatus {
@@ -46,7 +46,8 @@ typedef enum PerennisStatus {
     PERENNIS_ERR_OUT_OF_SDRAM       = -4,
     PERENNIS_ERR_INVALID_PARAM      = -5,
     PERENNIS_ERR_INVALID_STATE      = -6,
-    PERENNIS_ERR_INTERNAL           = -7
+    PERENNIS_ERR_INTERNAL           = -7,
+    PERENNIS_ERR_UNSUPPORTED_ACTION = -8
 } PerennisStatus;
 
 /* Log levels for host->log() */
@@ -68,7 +69,8 @@ typedef enum PerennisCategory {
     PERENNIS_CAT_REVERB       = 6,
     PERENNIS_CAT_PITCH        = 7,
     PERENNIS_CAT_SYNTH        = 8,
-    PERENNIS_CAT_EXPERIMENTAL = 9
+    PERENNIS_CAT_EXPERIMENTAL = 9,
+    PERENNIS_CAT_COUNT        = 10
 } PerennisCategory;
 
 /* Audio I/O capabilities bitmask */
@@ -84,7 +86,9 @@ typedef enum PerennisPluginFlags {
     PERENNIS_PLUGIN_FLAG_HAS_BACKGROUND = 1u << 0u,
     PERENNIS_PLUGIN_FLAG_TAIL_ON_BYPASS = 1u << 1u,
     PERENNIS_PLUGIN_FLAG_HAS_TAP_TEMPO  = 1u << 2u,
-    PERENNIS_PLUGIN_FLAG_HAS_FREEZE     = 1u << 3u
+    PERENNIS_PLUGIN_FLAG_HAS_FREEZE     = 1u << 3u,
+    PERENNIS_PLUGIN_FLAG_HAS_ACTIONS    = 1u << 4u,
+    PERENNIS_PLUGIN_FLAG_OWNS_BYPASS    = 1u << 5u /* Plugin handles soft bypass internally (e.g. Terrarium sketches) */
 } PerennisPluginFlags;
 
 /* Parameter types */
@@ -103,11 +107,7 @@ typedef enum PerennisParamCurve {
     PERENNIS_CURVE_BIPOLAR = 3  /* Center-detent symmetric curve */
 } PerennisParamCurve;
 
-/*
- * Semantic role hints allow hosts with arbitrary hardware layouts (2-knob,
- * 6-knob Terrarium, FunBox, MIDI controllers, future screens) to pick sensible
- * default control bindings without plugins knowing the pedal layout.
- */
+/* Semantic role hints for hardware-independent control binding */
 typedef enum PerennisControlRole {
     PERENNIS_ROLE_GENERIC    = 0,
     PERENNIS_ROLE_LEVEL      = 1,
@@ -129,11 +129,37 @@ typedef enum PerennisParamFlags {
     PERENNIS_PARAM_FLAG_NONE        = 0u,
     PERENNIS_PARAM_FLAG_AUTOMATABLE = 1u << 0u,
     PERENNIS_PARAM_FLAG_SMOOTHED    = 1u << 1u,
-    PERENNIS_PARAM_FLAG_SECONDARY   = 1u << 2u, /* Secondary / shift-layer parameter */
-    PERENNIS_PARAM_FLAG_READ_ONLY   = 1u << 3u
+    PERENNIS_PARAM_FLAG_SECONDARY   = 1u << 2u,
+    PERENNIS_PARAM_FLAG_READ_ONLY   = 1u << 3u,
+    PERENNIS_PARAM_FLAG_MOMENTARY   = 1u << 4u /* Momentary hold action (vs latching toggle) */
 } PerennisParamFlags;
 
-/* Parameter metadata descriptor */
+/* Optional explicit parameter page hint encoded in flags bits 8..11 (0..7) */
+#define PERENNIS_PARAM_PAGE_SHIFT        8u
+#define PERENNIS_PARAM_PAGE_MASK         (0xFu << PERENNIS_PARAM_PAGE_SHIFT)
+#define PERENNIS_PARAM_PAGE(page_idx)    ((((uint32_t)(page_idx)) & 0xFu) << PERENNIS_PARAM_PAGE_SHIFT)
+#define PERENNIS_PARAM_GET_PAGE(flags)   ((((uint32_t)(flags)) & PERENNIS_PARAM_PAGE_MASK) >> PERENNIS_PARAM_PAGE_SHIFT)
+
+/* Effect-specific footswitch & action IDs (ABI v1.1) */
+typedef enum PerennisActionId {
+    PERENNIS_ACTION_AUX_1      = 0u, /* Secondary footswitch (e.g. Terrarium FS2: Freeze / Hold / Ramp) */
+    PERENNIS_ACTION_AUX_2      = 1u, /* Optional third footswitch */
+    PERENNIS_ACTION_BYPASS_FS  = 2u, /* Primary bypass footswitch forwarded to plugin */
+    PERENNIS_ACTION_COMBO_1_2  = 3u, /* Both FS1 + FS2 pressed together (e.g. Tesseract Infinite) */
+    PERENNIS_ACTION_TAP_TEMPO  = 4u, /* Host tap-tempo pulse */
+    PERENNIS_ACTION_RESET      = 5u  /* Reset DSP state / tails */
+} PerennisActionId;
+
+/* Action event types */
+typedef enum PerennisActionEvent {
+    PERENNIS_ACTION_PRESS   = 0u, /* Momentary press down */
+    PERENNIS_ACTION_RELEASE = 1u, /* Momentary release */
+    PERENNIS_ACTION_TAP     = 2u, /* Short tap gesture */
+    PERENNIS_ACTION_HOLD    = 3u, /* Long press / hold gesture */
+    PERENNIS_ACTION_TOGGLE  = 4u  /* Latching toggle (value 0.0 or 1.0) */
+} PerennisActionEvent;
+
+/* Parameter metadata descriptor (binary-identical across v1.0 and v1.1) */
 typedef struct PerennisParamDesc {
     uint32_t           id;
     const char*        name;         /* Human-readable name (e.g. "Cutoff") */
@@ -142,7 +168,7 @@ typedef struct PerennisParamDesc {
     uint32_t           type;         /* PerennisParamType */
     uint32_t           curve;        /* PerennisParamCurve */
     uint32_t           role;         /* PerennisControlRole */
-    uint32_t           flags;        /* PerennisParamFlags */
+    uint32_t           flags;        /* PerennisParamFlags | PERENNIS_PARAM_PAGE(n) */
     float              min_value;
     float              max_value;
     float              default_value;
@@ -194,7 +220,7 @@ typedef struct PerennisAudioBuffer {
     uint32_t            flags;        /* PerennisAudioFlags */
 } PerennisAudioBuffer;
 
-/* Plugin lifecycle & processing vtable */
+/* Plugin lifecycle & processing vtable (v1.0 prefix + v1.1 on_action tail) */
 typedef struct PerennisPluginVTable {
     int32_t  (*create)(const PerennisHostApi* host, const PerennisCreateArgs* args, void** out_instance);
     void     (*destroy)(void* instance);
@@ -204,8 +230,10 @@ typedef struct PerennisPluginVTable {
     int32_t  (*set_parameter)(void* instance, uint32_t param_id, float value);
     int32_t  (*get_parameter)(void* instance, uint32_t param_id, float* out_value);
     void     (*process)(void* instance, const PerennisAudioBuffer* audio);
-    void     (*process_background)(void* instance); /* Optional (may be NULL) */
-    uint32_t (*get_status_leds)(void* instance, float* out_led_values, uint32_t max_leds); /* Optional (may be NULL) */
+    void     (*process_background)(void* instance);                                                /* Optional (may be NULL) */
+    uint32_t (*get_status_leds)(void* instance, float* out_led_values, uint32_t max_leds);        /* Optional (may be NULL) */
+    /* ABI v1.1 optional extension (check descriptor->struct_size >= PERENNIS_DESCRIPTOR_SIZE_V1_1) */
+    int32_t  (*on_action)(void* instance, uint32_t action_id, uint32_t event_type, float value);  /* Optional (may be NULL) */
 } PerennisPluginVTable;
 
 /* Top-level descriptor returned by perennis_plugin_entry() */
@@ -225,6 +253,9 @@ typedef struct PerennisPluginDescriptor {
     const PerennisParamDesc* params;
     PerennisPluginVTable     vtable;
 } PerennisPluginDescriptor;
+
+#define PERENNIS_DESCRIPTOR_SIZE_V1_0 (offsetof(PerennisPluginDescriptor, vtable) + offsetof(PerennisPluginVTable, on_action))
+#define PERENNIS_DESCRIPTOR_SIZE_V1_1 (sizeof(PerennisPluginDescriptor))
 
 /* Entry function signature exported by every plugin */
 typedef const PerennisPluginDescriptor* (*PerennisEntryFn)(void);

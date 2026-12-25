@@ -1,0 +1,12 @@
+{
+  "plugin_id": "completedfx.mobius_phaser",
+  "name": "Mobius Phaser",
+  "author": "VeePedalDude (Perennis port)",
+  "version": "1.0.0",
+  "category": "modulation",
+  "audio_io_caps": ["mono", "stereo", "mono_to_stereo"],
+  "flags": ["has_actions", "owns_bypass"],
+  "param_count": 11,
+  "required_fast_ram": 8192,
+  "required_sdram": 0
+}

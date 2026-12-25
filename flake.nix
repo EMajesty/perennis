@@ -135,6 +135,7 @@
             installPhase = ''
               mkdir -p $out/bin
               cp build-desktop/tests/test_* $out/bin/
+              cp build-desktop/bin/perennis-render $out/bin/
             '';
           };
 
@@ -144,6 +145,7 @@
             cp ${plugins-arm}/plugins/*.prx $out/sdcard/EFFECTS/
             cp ${plugins-arm}/elf/* $out/elf/
             cp ${perennis-pkg}/bin/perennis-pkg $out/bin/
+            cp ${desktop-tests}/bin/perennis-render $out/bin/
           '';
         in
         {

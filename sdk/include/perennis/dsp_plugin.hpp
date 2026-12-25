@@ -10,11 +10,13 @@
 namespace perennis {
 
 /**
- * Convenience C++ base class for Perennis DSP plugins.
+ * Convenience non-virtual C++ base class for Perennis DSP plugins.
  *
  * Subclasses implement pure DSP logic and declare parameters via a static
  * PerennisParamDesc table. Instances are placement-constructed inside the
  * host-provided fast internal RAM arena so plugins never touch heap malloc/free.
+ * Keeping this base non-virtual prevents the Itanium C++ ABI from emitting a
+ * deleting destructor (D0 -> operator delete -> free()).
  */
 class DspPluginBase {
   public:
@@ -29,6 +31,9 @@ class DspPluginBase {
     void     ProcessBackground() {}
     uint32_t GetStatusLeds(float* /*out_led_values*/, uint32_t /*max_leds*/) const {
         return 0;
+    }
+    PerennisStatus OnAction(uint32_t /*action_id*/, uint32_t /*event_type*/, float /*value*/) {
+        return PERENNIS_ERR_UNSUPPORTED_ACTION;
     }
 
   protected:
@@ -137,6 +142,13 @@ struct PluginAdapter {
         return static_cast<PluginT*>(instance)->GetStatusLeds(out_led_values, max_leds);
     }
 
+    static int32_t OnAction(void* instance, uint32_t action_id, uint32_t event_type, float value) {
+        if (!instance) {
+            return PERENNIS_ERR_INVALID_ARG;
+        }
+        return static_cast<PluginT*>(instance)->OnAction(action_id, event_type, value);
+    }
+
     static constexpr PerennisPluginVTable MakeVTable() {
         return PerennisPluginVTable{
             &Create,
@@ -149,6 +161,7 @@ struct PluginAdapter {
             &Process,
             &ProcessBackground,
             &GetStatusLeds,
+            &OnAction,
         };
     }
 };
@@ -157,14 +170,8 @@ struct PluginAdapter {
 
 /*
  * Native ARM target export macro:
- * Places PerennisImageHeader in ".perennis_header" at PERENNIS_PLUGIN_SLOT_BASE
- * using symbols provided by perennis_plugin_stm32h750.ld, and exports the
- * C entry symbol `perennis_plugin_entry`.
- *
- * Desktop target export macro:
- * When building plugins into the desktop test suite (PERENNIS_PLUGIN_DESKTOP_SYMBOL),
- * exports a uniquely named descriptor accessor instead of colliding on a global
- * `perennis_plugin_entry` symbol or linker-script symbols.
+ * Statically emits PerennisImageHeader in ".perennis_header" at PERENNIS_PLUGIN_SLOT_BASE
+ * using linker relocations (zero .init_array dynamic constructors).
  */
 #if defined(PERENNIS_PLUGIN_ARM_TARGET)
 
@@ -179,7 +186,7 @@ struct PluginAdapter {
         ".global perennis_image_header\n"                                                        \
         "perennis_image_header:\n"                                                               \
         "  .word 0x584E5250\n"                                                                   \
-        "  .word 0x00010000\n"                                                                   \
+        "  .word 0x00010001\n"                                                                   \
         "  .word 64\n"                                                                           \
         "  .word 0\n"                                                                            \
         "  .word _perennis_image_start\n"                                                        \

@@ -6,10 +6,10 @@ Perennis ships a complete `flake.nix` that pins `nixpkgs` and `daisyaudio/libDai
 (including CMSIS, STM32H7 HAL, USB, and FatFs submodules) in `flake.lock`.
 
 ```bash
-# Build everything (host firmware, 4 ARM .prx plugins, perennis-pkg CLI) into ./result
+# Build everything (host firmware, 7 ARM .prx plugins, perennis-pkg, perennis-render) into ./result
 nix build
 
-# Run all desktop C++ unit/DSP tests + ARM ELF/PRX binary layout verification checks
+# Run all 9 desktop C++ test suites + ARM ELF/PRX/firmware binary layout verification checks
 nix flake check -L
 
 # Build individual packages
@@ -28,9 +28,26 @@ nix develop
 Inside `nix develop`, `arm-none-eabi-gcc`, host `g++`, `cmake`, `ninja`, `python3`,
 `dfu-util`, `openocd`, and `$LIBDAISY_DIR` are automatically configured.
 
-## 2. Manual CMake Commands (Inside `nix develop` or External Toolchain)
+## 2. Offline Desktop DSP Testing (`perennis-render`)
 
-### Desktop Runtime & DSP Test Suite
+You can audition or regression-test any plugin offline on desktop without hardware:
+
+```bash
+# List built-in plugins and all parameter IDs/ranges
+./result/bin/perennis-render --list
+
+# Render a 3-second chord burst through Tesseract to a WAV file
+./result/bin/perennis-render --plugin tesseract --signal chord --seconds 3.0 \
+  --param 0=0.75 --param 1=0.70 --action aux1:tap@1.5 --output /tmp/tesseract.wav
+
+# Process your own guitar DI WAV through MobiusPhaser with a rate sweep
+./result/bin/perennis-render --plugin mobius_phaser --input dry_guitar.wav \
+  --sweep 0:0.15:0.85 --output phaser_sweep.wav
+```
+
+## 3. Manual CMake Commands (Inside `nix develop` or External Toolchain)
+
+### Desktop Runtime, Offline Renderer & 9 Test Suites
 
 ```bash
 cmake -S . -B build-desktop -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -58,10 +75,10 @@ cmake --build build-fw
 ```
 
 Optional CMake flags for `firmware/`:
-- `-DPERENNIS_HW_PROFILE=terrarium` — Use PedalPCB Terrarium 6-knob / 4-toggle pinout.
+- `-DPERENNIS_HW_PROFILE=terrarium` — Use PedalPCB Terrarium 6-knob / 4-toggle / 2-footswitch / 2-LED pinout.
 - `-DPERENNIS_ENABLE_ADC_CONTROLS=ON` — Enable ADC polling once potentiometers are wired (kept `OFF` by default so floating ADC pins on a bare Daisy Seed do not inject noise).
 
-## 3. Flashing Host Firmware to Daisy Seed / Seed3
+## 4. Flashing Host Firmware to Daisy Seed / Seed3
 
 Perennis host firmware runs from external QSPI flash (`0x90040000`) via the
 **Electrosmith Daisy Bootloader** (`v6.x`).
@@ -78,17 +95,35 @@ Perennis host firmware runs from external QSPI flash (`0x90040000`) via the
    ```
    Once Perennis is running, you can also enter the bootloader anytime by typing `boot` over USB serial.
 
-## 4. Preparing the SD Card
+## 5. SD Card Directory Layout
 
-1. Format a microSD card as **FAT32** (MBR partition table).
-2. Create an `EFFECTS` directory at the root of the card.
-3. Copy `result/sdcard/EFFECTS/*.prx` into `/EFFECTS/`:
-   ```
-   /EFFECTS/
-     gain.prx
-     filter.prx
-     delay.prx
-     reverb.prx
-   ```
-4. Insert the SD card into the SDMMC1 slot wired to Daisy Seed/Seed3 pins `D1..D6`
-   (`PC11`, `PC10`, `PC9`, `PC8`, `PD2`, `PC12`).
+Format a microSD card as **FAT32** (MBR partition table) and copy `result/sdcard/EFFECTS/*.prx`:
+
+```
+/EFFECTS/
+  gain.prx
+  filter.prx
+  delay.prx
+  reverb.prx
+  tesseract.prx
+  mobius_phaser.prx
+  sierpinski.prx
+/PRESETS/          (created automatically when saving presets)
+  <plugin_id>/slot_00.prs .. slot_15.prs
+/MAPPINGS/         (created automatically when saving custom control mappings)
+  <plugin_id>.map
+```
+
+Insert the SD card into the SDMMC1 slot wired to Daisy Seed/Seed3 pins `D1..D6`
+(`PC11`, `PC10`, `PC9`, `PC8`, `PD2`, `PC12`).
+
+## 6. USB Serial Diagnostic CLI Commands
+
+Connect at 115200 baud over Daisy USB CDC and type `help`:
+- `list`, `cat <0..9>`, `rescan` — Browse, filter by category, or rescan `/EFFECTS`
+- `load <idx|plugin_id>`, `next`, `prev`, `unload`, `bypass` — Switch or bypass effects
+- `params`, `set <id> <val>`, `page [idx|next]` — Inspect/edit parameters and parameter pages
+- `action <aux1|aux2|combo|tap|reset> [tap|press|release|hold]` — Trigger ABI v1.1 actions
+- `preset list|save <0..15> [name]|load <0..15>|del <0..15>` — Manage SD presets
+- `map knob <k> <pid>|toggle <t> <pid>|save|reset` — Manage persistent per-effect mappings
+- `status` / `telemetry`, `reset-stats`, `boot` — View CPU/RAM/overrun/load telemetry or enter DFU

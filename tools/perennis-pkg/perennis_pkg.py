@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # Must match sdk/include/perennis/memory_map.h, abi.h, and format.h
 PERENNIS_ABI_MAJOR = 1
-PERENNIS_ABI_MINOR = 0
+PERENNIS_ABI_MINOR = 1
 PERENNIS_ABI_VERSION = (PERENNIS_ABI_MAJOR << 16) | PERENNIS_ABI_MINOR
 
 PERENNIS_IMAGE_HEADER_MAGIC = 0x584E5250  # "PRNX"
@@ -72,6 +72,8 @@ PLUGIN_FLAGS_MAP = {
     "tail_on_bypass": 1 << 1,
     "has_tap_tempo": 1 << 2,
     "has_freeze": 1 << 3,
+    "has_actions": 1 << 4,
+    "owns_bypass": 1 << 5,
 }
 
 FORBIDDEN_SYMBOL_PREFIXES = (

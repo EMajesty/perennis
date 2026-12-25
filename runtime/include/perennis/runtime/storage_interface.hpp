@@ -14,6 +14,7 @@ enum class StorageStatus : uint8_t {
     NotFound,
     IoError,
     EndOfDirectory,
+    NotSupported,
 };
 
 struct DirEntry {
@@ -23,8 +24,9 @@ struct DirEntry {
 };
 
 /**
- * Minimal synchronous file/directory abstraction.
- * Implemented via libDaisy FatFS on Daisy Seed/Seed3 and POSIX/in-memory on desktop.
+ * Minimal synchronous file/directory abstraction (read + write for presets/mappings).
+ * Implemented via libDaisy FatFS on Daisy Seed/Seed3 (with automatic AXI SRAM DMA
+ * bounce for SDMMC1 safety) and POSIX on desktop.
  * Must NEVER be called from the real-time audio callback!
  */
 class IStorage {
@@ -33,7 +35,8 @@ class IStorage {
 
     virtual bool IsMounted() const = 0;
 
-    /** Directory listing (single active scan at a time) */
+    /** Directory operations */
+    virtual StorageStatus EnsureDir(const char* /*path*/) { return StorageStatus::NotSupported; }
     virtual StorageStatus OpenDir(const char* path) = 0;
     virtual StorageStatus NextDirEntry(DirEntry& out_entry) = 0;
     virtual void          CloseDir() = 0;
@@ -42,6 +45,14 @@ class IStorage {
     virtual StorageStatus OpenFileRead(const char* path, uint32_t& out_size) = 0;
     virtual StorageStatus ReadFile(void* dst, size_t bytes, size_t& out_read) = 0;
     virtual void          CloseFile() = 0;
+
+    /** Optional file writing/deletion for SD-backed presets & persistent control mappings */
+    virtual StorageStatus OpenFileWrite(const char* /*path*/) { return StorageStatus::NotSupported; }
+    virtual StorageStatus WriteFile(const void* /*src*/, size_t /*bytes*/, size_t& out_written) {
+        out_written = 0u;
+        return StorageStatus::NotSupported;
+    }
+    virtual StorageStatus DeleteFile(const char* /*path*/) { return StorageStatus::NotSupported; }
 };
 
 } // namespace perennis::runtime

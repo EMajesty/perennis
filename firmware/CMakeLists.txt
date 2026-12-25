@@ -42,6 +42,7 @@ set(PERENNIS_RUNTIME_SOURCES
     "${PERENNIS_ROOT}/runtime/src/container.cpp"
     "${PERENNIS_ROOT}/runtime/src/memory_arenas.cpp"
     "${PERENNIS_ROOT}/runtime/src/effect_index.cpp"
+    "${PERENNIS_ROOT}/runtime/src/preset_store.cpp"
     "${PERENNIS_ROOT}/runtime/src/control_mapper.cpp"
     "${PERENNIS_ROOT}/runtime/src/plugin_loader.cpp"
     "${PERENNIS_ROOT}/runtime/src/audio_engine.cpp"
