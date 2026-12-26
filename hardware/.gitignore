@@ -1,0 +1,45 @@
+# KiCad backup files & folders
+*-backups/
+*.kicad_pcb-bak
+*.kicad_sch-bak
+*.sch-bak
+*.bak
+*.bck
+*.000
+
+# KiCad lock, autosave, and temporary files
+~*.lck
+*.lck
+_autosave-*
+#auto_saved_files#
+*.tmp
+
+# Local user project settings (window state, layer visibility, etc.)
+*.kicad_prl
+
+# Footprint library cache & legacy schematic cache/rescue files
+fp-info-cache
+*-cache.lib
+*-rescue.*
+
+# Generated netlists, reports, and autorouter files
+*.net
+*.xml
+*.erc
+*.rpt
+*.dsn
+*.ses
+*.rules
+
+# Generated fabrication / plot output directories
+gerbers/
+plots/
+production/
+fab/
+jlcpcb/
+bom/
+*.gbr
+*.gbrjob
+*.drl
+*.d356
+*.pos
